@@ -10,3 +10,4 @@ pub mod npy;
 pub mod pairs;
 pub mod recon;
 pub mod stack;
+pub mod theme;

@@ -11,6 +11,25 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+/// Green for success text: the pale shade tuned for the dark theme washes
+/// out on the light panel background.
+fn ok_text(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(120, 200, 120)
+    } else {
+        Color32::from_rgb(0, 120, 0)
+    }
+}
+
+/// Amber for warning text, same reasoning as [`ok_text`].
+fn warn_text(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(240, 180, 60)
+    } else {
+        Color32::from_rgb(170, 100, 0)
+    }
+}
+
 /// What the central image shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -481,9 +500,11 @@ impl TiltCorApp {
                 ui.spinner();
                 ui.label("loading…");
             }
+            ui.separator();
+            crate::theme::toggle_button(ui);
         });
         if let Some(e) = &self.load_error {
-            ui.colored_label(Color32::LIGHT_RED, e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
         }
         let Some(stack) = self.stack.clone() else {
             ui.add_space(8.0);
@@ -517,7 +538,7 @@ impl TiltCorApp {
         );
         if !stack.previous_corrections.is_empty() {
             ui.colored_label(
-                Color32::from_rgb(240, 180, 60),
+                warn_text(ui),
                 format!(
                     "⚠ this file was already corrected {} time(s) by this tool",
                     stack.previous_corrections.len()
@@ -547,7 +568,7 @@ impl TiltCorApp {
         });
         if self.pairs.is_empty() {
             ui.colored_label(
-                Color32::LIGHT_RED,
+                ui.visuals().error_fg_color,
                 "no opposite pairs — raise the tolerance, or the scan does not \
                  cover 180°",
             );
@@ -656,7 +677,7 @@ impl TiltCorApp {
             }
         });
         if let Some(e) = &self.est_error {
-            ui.colored_label(Color32::LIGHT_RED, e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
         }
         ui.separator();
 
@@ -815,7 +836,7 @@ impl TiltCorApp {
             }
         });
         if let Some(e) = &self.recon_error {
-            ui.colored_label(Color32::LIGHT_RED, e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
         }
         if self.recon_result.is_some()
             && !self.recon_window
@@ -854,10 +875,10 @@ impl TiltCorApp {
         }
         match &self.save_status {
             Some(Ok(msg)) => {
-                ui.colored_label(Color32::from_rgb(120, 200, 120), msg);
+                ui.colored_label(ok_text(ui), msg);
             }
             Some(Err(e)) => {
-                ui.colored_label(Color32::LIGHT_RED, e);
+                ui.colored_label(ui.visuals().error_fg_color, e);
             }
             None => {}
         }
@@ -1115,7 +1136,7 @@ impl TiltCorApp {
                         );
                         let warn = note.starts_with('⚠');
                         ui.label(if warn {
-                            RichText::new(note).color(Color32::from_rgb(240, 180, 60)).size(11.0)
+                            RichText::new(note).color(warn_text(ui)).size(11.0)
                         } else {
                             RichText::new(note).weak().size(11.0)
                         });

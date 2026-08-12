@@ -22,7 +22,7 @@ fn main() -> eframe::Result<()> {
         "tilt_center_of_rotation",
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_theme(egui::Theme::Dark);
+            cc.egui_ctx.set_theme(tilt_center_of_rotation::theme::load());
             Ok(Box::new(TiltCorApp::new(path)))
         }),
     )
