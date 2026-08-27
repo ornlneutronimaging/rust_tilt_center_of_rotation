@@ -502,6 +502,7 @@ impl TiltCorApp {
             }
             ui.separator();
             crate::theme::toggle_button(ui);
+            crate::zoom::toggle_button(ui);
         });
         if let Some(e) = &self.load_error {
             ui.colored_label(ui.visuals().error_fg_color, e);

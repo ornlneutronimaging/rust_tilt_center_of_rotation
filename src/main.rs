@@ -23,6 +23,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_theme(tilt_center_of_rotation::theme::load());
+            cc.egui_ctx.set_zoom_factor(tilt_center_of_rotation::zoom::load());
             Ok(Box::new(TiltCorApp::new(path)))
         }),
     )

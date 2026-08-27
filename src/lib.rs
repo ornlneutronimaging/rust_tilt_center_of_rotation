@@ -11,3 +11,4 @@ pub mod pairs;
 pub mod recon;
 pub mod stack;
 pub mod theme;
+pub mod zoom;
