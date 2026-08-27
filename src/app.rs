@@ -901,6 +901,19 @@ impl TiltCorApp {
         if self.pairs.is_empty() {
             return;
         }
+        // The image adapts to the window, but the fixed-height plot and the
+        // header row can outgrow a short window (small displays, the
+        // large-text mode). The panel height is measured before entering the
+        // scroll area — inside it the available height is unbounded — and the
+        // minimum sizes below are what make the scroll bar appear.
+        let panel_h = ui.available_height();
+        egui::ScrollArea::vertical()
+            .id_salt("central_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.central_content(ui, &stack, panel_h));
+    }
+
+    fn central_content(&mut self, ui: &mut egui::Ui, stack: &Arc<Stack>, panel_h: f32) {
         ui.horizontal(|ui| {
             for view in [View::Proj0, View::Proj180Flipped, View::Difference] {
                 if ui
@@ -936,7 +949,8 @@ impl TiltCorApp {
         }
 
         let plot_height = 220.0;
-        let image_height = (ui.available_height() - plot_height - 30.0).max(120.0);
+        let used = ui.min_rect().height();
+        let image_height = (panel_h - used - plot_height - 30.0).max(120.0);
         if let Some((_, tex)) = &self.tex {
             let response = ui.add(
                 egui::Image::from_texture(tex)
@@ -1157,6 +1171,7 @@ impl eframe::App for TiltCorApp {
             egui::Window::new("gridrec test slices")
                 .open(&mut open)
                 .default_size(egui::vec2(1020.0, 640.0))
+                .vscroll(true)
                 .show(&ctx, |ui| self.recon_window_ui(ui));
             self.recon_window = open;
         }
