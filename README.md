@@ -36,6 +36,12 @@ through the to-be-applied tilt rotation, so flipping the "use the adopted
 tilt" toggle compares the reconstruction with and without the correction,
 and flipping through the center sweep shows which center is sharpest.
 
+**Set by hand** lets you move the center of rotation (and the tilt)
+yourself: dragging either field (Shift = 10× faster) writes a "set by
+hand" entry into the results list and adopts it, so the red axis line, the
+difference view, the gridrec test and the correction follow it live.
+Start from the selected estimate or from the file's center, then nudge.
+
 **Apply the tilt & save** rotates every projection so the fitted axis is
 vertical (bilinear, edge-clamped), then writes `/projections`,
 `/center_of_rotation` and a JSON record of the correction

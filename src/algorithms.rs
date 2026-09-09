@@ -69,6 +69,33 @@ pub struct Estimate {
     pub rows: Vec<RowEstimate>,
 }
 
+/// The label of an estimate typed in by hand (see [`Estimate::manual`]).
+pub const MANUAL_METHOD: &str = "set by hand";
+
+impl Estimate {
+    /// An axis set by hand: `cor` at the stack's vertical mid-height and a
+    /// tilt of `tilt_deg` (the same line convention as the fitted
+    /// estimates, so the overlay, the difference view, the gridrec test and
+    /// the correction treat it alike). No sample rows, no fit quality.
+    pub fn manual(tilt_deg: f64, cor: f64, height: usize) -> Self {
+        let slope = tilt_deg.to_radians().tan();
+        let mid = (height as f64 - 1.0) / 2.0;
+        Self {
+            method: MANUAL_METHOD.to_owned(),
+            tilt_deg,
+            cor,
+            slope,
+            intercept: cor - slope * mid,
+            r2: f64::NAN,
+            rows: Vec::new(),
+        }
+    }
+
+    pub fn is_manual(&self) -> bool {
+        self.method == MANUAL_METHOD
+    }
+}
+
 /// Mean/std-normalized average of `band` rows starting at `y0`.
 fn band_profile(plane: &[f32], width: usize, y0: usize, band: usize) -> Vec<f64> {
     let mut profile = vec![0.0f64; width];
@@ -373,6 +400,19 @@ pub fn rotate_stack(stack: &mut Stack, angle_deg: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_estimate_matches_the_line_convention() {
+        let e = Estimate::manual(0.0, 500.25, 1001);
+        assert_eq!(e.slope, 0.0);
+        assert_eq!(e.intercept, 500.25);
+        assert!(e.is_manual() && e.r2.is_nan());
+        // The mid-height column is the center, like the fitted estimates.
+        let e = Estimate::manual(1.0, 512.0, 1024);
+        let mid = (1024.0 - 1.0) / 2.0;
+        assert!((e.slope * mid + e.intercept - 512.0).abs() < 1e-9);
+        assert!((e.slope.atan().to_degrees() - 1.0).abs() < 1e-12);
+    }
     use crate::pairs::opposite_pairs;
     use std::path::PathBuf;
 

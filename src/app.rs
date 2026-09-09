@@ -72,6 +72,10 @@ pub struct TiltCorApp {
     est_error: Option<String>,
     /// Index into `estimates` of the result the correction will use.
     adopted: Option<usize>,
+    /// The axis set by hand (center at mid-height, px; tilt, degrees) —
+    /// edited live into the single "set by hand" entry of `estimates`.
+    manual_cor: f64,
+    manual_tilt_deg: f64,
 
     /// 1 = show the spinner this frame, 2 = rotate + start the save next
     /// frame (so the spinner is on screen during the heavy work).
@@ -187,6 +191,8 @@ impl TiltCorApp {
             global_cor: None,
             est_error: None,
             adopted: None,
+            manual_cor: 0.0,
+            manual_tilt_deg: 0.0,
             apply_pending: 0,
             save_job: None,
             save_status: None,
@@ -238,6 +244,10 @@ impl TiltCorApp {
         self.estimates.clear();
         self.global_cor = None;
         self.adopted = None;
+        self.manual_cor = stack
+            .center_of_rotation
+            .unwrap_or((stack.width as f64 - 1.0) / 2.0);
+        self.manual_tilt_deg = 0.0;
         self.est_error = None;
         self.save_status = None;
         self.tex = None;
@@ -439,8 +449,264 @@ impl TiltCorApp {
 
     /// The plane the current view shows, as 8-bit grayscale with a 1–99
     /// percentile window.
+    /// Pair choice, row sampling and the estimators — only meaningful when
+    /// the scan has opposite pairs.
+    fn estimation_ui(&mut self, ui: &mut egui::Ui, stack: &Stack, busy: bool) {
+        let selected = self.pairs[self.pair_idx.min(self.pairs.len() - 1)];
+        egui::ComboBox::from_id_salt("pair_pick")
+            .selected_text(selected.label())
+            .width(300.0)
+            .show_ui(ui, |ui| {
+                for (k, p) in self.pairs.iter().enumerate() {
+                    if ui
+                        .selectable_label(k == self.pair_idx, p.label())
+                        .clicked()
+                    {
+                        self.pair_idx = k;
+                        self.tex = None;
+                    }
+                }
+            });
+        ui.separator();
+
+        // Parameters.
+        ui.label(RichText::new("Row sampling").strong());
+        let h = stack.height;
+        egui::Grid::new("params_grid").num_columns(2).show(ui, |ui| {
+            ui.label("rows from / to:").on_hover_text(
+                "only this row range is used (the yellow band on the image) — \
+                 keep it on the sample, away from empty beam or the holder",
+            );
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.y_top)
+                        .speed(drag_speed(ui, 1.0))
+                        .range(0..=h - 2),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.y_bottom)
+                        .speed(drag_speed(ui, 1.0))
+                        .range(1..=h - 1),
+                );
+            });
+            ui.end_row();
+            ui.label("band spacing (rows):").on_hover_text(
+                "a sample point is taken every this many rows — smaller means \
+                 more points for the line fit, but a slower estimation",
+            );
+            ui.add(egui::DragValue::new(&mut self.ystep).range(1..=h / 2));
+            ui.end_row();
+            ui.label("band height (rows):").on_hover_text(
+                "each sample point averages this many adjacent rows before \
+                 matching — more rows means less noise per point, but smears a \
+                 strongly tilted axis",
+            );
+            ui.add(egui::DragValue::new(&mut self.band).range(1..=50));
+            ui.end_row();
+            ui.label("max shift (px):").on_hover_text(
+                "how far the 0° and flipped 180° profiles are slid against each \
+                 other — the axis is assumed within ± half of this from the \
+                 detector center; raise it if the axis is far off center",
+            );
+            ui.add(
+                egui::DragValue::new(&mut self.max_shift)
+                    .speed(drag_speed(ui, 1.0))
+                    .range(2..=stack.width / 2),
+            );
+            ui.end_row();
+        });
+        self.y_bottom = self.y_bottom.clamp(self.y_top + 1, h - 1);
+        ui.label(
+            RichText::new(format!(
+                "→ {} sample points for the fit — hover a label for what it \
+                 does; hold Shift while dragging a value to move 10× faster",
+                algorithms::bands(h, &self.params()).len()
+            ))
+            .weak()
+            .size(11.0),
+        );
+        ui.add_space(6.0);
+
+        // Run.
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!busy, egui::Button::new("▶ Selected pair"))
+                .on_hover_text(
+                    "per-row registration of the selected 0/180 pair (sub-pixel), \
+                     line fit → tilt and center",
+                )
+                .clicked()
+            {
+                self.start_estimate(false);
+            }
+            if ui
+                .add_enabled(!busy, egui::Button::new("▶ All pairs (consensus)"))
+                .on_hover_text(
+                    "the same, with the match error summed over every opposite \
+                     pair — slower, robust to a bad pair",
+                )
+                .clicked()
+            {
+                self.start_estimate(true);
+            }
+            if busy {
+                ui.spinner();
+            }
+        });
+        if let Some(e) = &self.est_error {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+        ui.separator();
+
+    }
+
+    /// "Set by hand": move the center of rotation (and the tilt) yourself.
+    /// Every change is written into the single manual entry of the results
+    /// list and adopted, so the red axis line, the difference view, the
+    /// gridrec test and the correction follow it live.
+    fn manual_axis_ui(&mut self, ui: &mut egui::Ui, stack: &Stack) {
+        ui.label(RichText::new("Set by hand").strong());
+        ui.label(
+            RichText::new(
+                "move the center of rotation (and the tilt) yourself — the red axis \
+                 line and the difference view follow as you drag; hold Shift to move \
+                 10× faster, or type a value",
+            )
+            .weak()
+            .size(11.0),
+        );
+        let w = stack.width as f64;
+        let mut changed = false;
+        egui::Grid::new("manual_axis_grid")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("center of rotation (px):").on_hover_text(
+                    "axis column at the vertical mid-height of the projections; \
+                     0.1 px per drag pixel, 1 px with Shift",
+                );
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut self.manual_cor)
+                            .speed(drag_speed(ui, 0.1))
+                            .range(0.0..=w - 1.0)
+                            .fixed_decimals(2),
+                    )
+                    .changed();
+                ui.end_row();
+                ui.label("tilt (°):").on_hover_text(
+                    "tilt of the axis from the vertical, positive when its top leans \
+                     towards larger columns; 0.01° per drag pixel, 0.1° with Shift",
+                );
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut self.manual_tilt_deg)
+                            .speed(drag_speed(ui, 0.01))
+                            .range(-45.0..=45.0)
+                            .fixed_decimals(3),
+                    )
+                    .changed();
+                ui.end_row();
+            });
+        ui.horizontal(|ui| {
+            let selected_fit = self
+                .adopted
+                .and_then(|k| self.estimates.get(k))
+                .filter(|e| !e.is_manual())
+                .map(|e| (e.tilt_deg, e.cor));
+            if ui
+                .add_enabled(
+                    selected_fit.is_some(),
+                    egui::Button::new("⬇ Start from the selected result"),
+                )
+                .on_hover_text("copy the selected estimate's tilt and center into the fields")
+                .on_disabled_hover_text("select an estimated result above first")
+                .clicked()
+                && let Some((tilt, cor)) = selected_fit
+            {
+                self.manual_tilt_deg = tilt;
+                self.manual_cor = cor;
+                changed = true;
+            }
+            let file_cor = stack.center_of_rotation.unwrap_or((w - 1.0) / 2.0);
+            if ui
+                .button("↺ File value, no tilt")
+                .on_hover_text(format!(
+                    "center {file_cor:.2} px ({}), tilt 0°",
+                    if stack.center_of_rotation.is_some() {
+                        "the file's center of rotation"
+                    } else {
+                        "detector center — the file carries none"
+                    }
+                ))
+                .clicked()
+            {
+                self.manual_cor = file_cor;
+                self.manual_tilt_deg = 0.0;
+                changed = true;
+            }
+            let manual_adopted = self
+                .adopted
+                .and_then(|k| self.estimates.get(k))
+                .is_some_and(|e| e.is_manual());
+            if !manual_adopted
+                && ui
+                    .button("✔ Use these values")
+                    .on_hover_text(
+                        "adopt the hand-set axis without changing it (dragging a field \
+                         adopts it too)",
+                    )
+                    .clicked()
+            {
+                changed = true;
+            }
+        });
+        if changed {
+            self.adopt_manual(stack.height);
+        }
+    }
+
+    /// Write the hand-set axis into the results list (replacing the previous
+    /// manual entry, if any) and adopt it.
+    fn adopt_manual(&mut self, height: usize) {
+        let est = Estimate::manual(self.manual_tilt_deg, self.manual_cor, height);
+        let k = match self.estimates.iter().position(Estimate::is_manual) {
+            Some(k) => {
+                self.estimates[k] = est;
+                k
+            }
+            None => {
+                self.estimates.push(est);
+                self.estimates.len() - 1
+            }
+        };
+        self.adopted = Some(k);
+        // The texture cache is keyed by the adopted index, which did not
+        // change when the entry was edited in place.
+        self.tex = None;
+    }
+
+    /// The pair the central view shows: the selected opposite pair, or —
+    /// when the scan has none within the tolerance — the first and last
+    /// projections, so an axis set by hand can still be judged.
+    fn view_pair(&self, stack: &Stack) -> Pair {
+        self.pairs
+            .get(self.pair_idx.min(self.pairs.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or_else(|| {
+                let (i, j) = (0, stack.n - 1);
+                let (angle_i, angle_j) = (stack.angles_deg[i], stack.angles_deg[j]);
+                Pair {
+                    i,
+                    j,
+                    angle_i,
+                    angle_j,
+                    error_deg: (angle_j - angle_i - 180.0).abs(),
+                }
+            })
+    }
+
     fn view_image(&self, stack: &Stack) -> Option<egui::ColorImage> {
-        let pair = self.pairs.get(self.pair_idx)?;
+        let pair = &self.view_pair(stack);
         let (w, h) = (stack.width, stack.height);
         let axis = self.adopted.and_then(|k| self.estimates.get(k));
         let pixels: Vec<f32> = match self.view {
@@ -567,121 +833,24 @@ impl TiltCorApp {
                     .size(12.0),
             );
         });
+        let busy = self.est_job.is_some();
         if self.pairs.is_empty() {
             ui.colored_label(
                 ui.visuals().error_fg_color,
                 "no opposite pairs — raise the tolerance, or the scan does not \
                  cover 180°",
             );
-            return;
-        }
-        let selected = self.pairs[self.pair_idx.min(self.pairs.len() - 1)];
-        egui::ComboBox::from_id_salt("pair_pick")
-            .selected_text(selected.label())
-            .width(300.0)
-            .show_ui(ui, |ui| {
-                for (k, p) in self.pairs.iter().enumerate() {
-                    if ui
-                        .selectable_label(k == self.pair_idx, p.label())
-                        .clicked()
-                    {
-                        self.pair_idx = k;
-                        self.tex = None;
-                    }
-                }
-            });
-        ui.separator();
-
-        // Parameters.
-        ui.label(RichText::new("Row sampling").strong());
-        let h = stack.height;
-        egui::Grid::new("params_grid").num_columns(2).show(ui, |ui| {
-            ui.label("rows from / to:").on_hover_text(
-                "only this row range is used (the yellow band on the image) — \
-                 keep it on the sample, away from empty beam or the holder",
-            );
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::DragValue::new(&mut self.y_top)
-                        .speed(drag_speed(ui, 1.0))
-                        .range(0..=h - 2),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut self.y_bottom)
-                        .speed(drag_speed(ui, 1.0))
-                        .range(1..=h - 1),
-                );
-            });
-            ui.end_row();
-            ui.label("band spacing (rows):").on_hover_text(
-                "a sample point is taken every this many rows — smaller means \
-                 more points for the line fit, but a slower estimation",
-            );
-            ui.add(egui::DragValue::new(&mut self.ystep).range(1..=h / 2));
-            ui.end_row();
-            ui.label("band height (rows):").on_hover_text(
-                "each sample point averages this many adjacent rows before \
-                 matching — more rows means less noise per point, but smears a \
-                 strongly tilted axis",
-            );
-            ui.add(egui::DragValue::new(&mut self.band).range(1..=50));
-            ui.end_row();
-            ui.label("max shift (px):").on_hover_text(
-                "how far the 0° and flipped 180° profiles are slid against each \
-                 other — the axis is assumed within ± half of this from the \
-                 detector center; raise it if the axis is far off center",
-            );
-            ui.add(
-                egui::DragValue::new(&mut self.max_shift)
-                    .speed(drag_speed(ui, 1.0))
-                    .range(2..=stack.width / 2),
-            );
-            ui.end_row();
-        });
-        self.y_bottom = self.y_bottom.clamp(self.y_top + 1, h - 1);
-        ui.label(
-            RichText::new(format!(
-                "→ {} sample points for the fit — hover a label for what it \
-                 does; hold Shift while dragging a value to move 10× faster",
-                algorithms::bands(h, &self.params()).len()
-            ))
-            .weak()
-            .size(11.0),
-        );
-        ui.add_space(6.0);
-
-        // Run.
-        let busy = self.est_job.is_some();
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!busy, egui::Button::new("▶ Selected pair"))
-                .on_hover_text(
-                    "per-row registration of the selected 0/180 pair (sub-pixel), \
-                     line fit → tilt and center",
+            ui.label(
+                RichText::new(
+                    "the center of rotation (and a tilt) can still be set by hand below, \
+                     tested with gridrec and saved",
                 )
-                .clicked()
-            {
-                self.start_estimate(false);
-            }
-            if ui
-                .add_enabled(!busy, egui::Button::new("▶ All pairs (consensus)"))
-                .on_hover_text(
-                    "the same, with the match error summed over every opposite \
-                     pair — slower, robust to a bad pair",
-                )
-                .clicked()
-            {
-                self.start_estimate(true);
-            }
-            if busy {
-                ui.spinner();
-            }
-        });
-        if let Some(e) = &self.est_error {
-            ui.colored_label(ui.visuals().error_fg_color, e);
+                .weak()
+                .size(11.0),
+            );
+        } else {
+            self.estimation_ui(ui, &stack, busy);
         }
-        ui.separator();
-
         // Results.
         ui.label(RichText::new("Results (choose the one to apply)").strong());
         if self.estimates.is_empty() {
@@ -690,10 +859,17 @@ impl TiltCorApp {
         let mut adopt: Option<usize> = None;
         for (k, est) in self.estimates.iter().enumerate() {
             let selected = self.adopted == Some(k);
-            let text = format!(
-                "tilt {:+.3}°, center {:.2} px  (r² {:.3})\n{}",
-                est.tilt_deg, est.cor, est.r2, est.method
-            );
+            let text = if est.is_manual() {
+                format!(
+                    "tilt {:+.3}°, center {:.2} px\n{}",
+                    est.tilt_deg, est.cor, est.method
+                )
+            } else {
+                format!(
+                    "tilt {:+.3}°, center {:.2} px  (r² {:.3})\n{}",
+                    est.tilt_deg, est.cor, est.r2, est.method
+                )
+            };
             if ui.selectable_label(selected, text).clicked() {
                 adopt = Some(k);
             }
@@ -711,6 +887,9 @@ impl TiltCorApp {
                 .size(12.0),
             );
         }
+        ui.separator();
+
+        self.manual_axis_ui(ui, &stack);
         ui.separator();
 
         // The gridrec test slices.
@@ -898,9 +1077,8 @@ impl TiltCorApp {
             });
             return;
         };
-        if self.pairs.is_empty() {
-            return;
-        }
+        // (No early return without opposite pairs: the view falls back to
+        // the first and last projections, see `view_pair`.)
         // The image adapts to the window, but the fixed-height plot and the
         // header row can outgrow a short window (small displays, the
         // large-text mode). The panel height is measured before entering the
@@ -933,6 +1111,17 @@ impl TiltCorApp {
                 .size(11.0),
             );
         });
+        if self.pairs.is_empty() {
+            let pair = self.view_pair(stack);
+            ui.colored_label(
+                warn_text(ui),
+                format!(
+                    "no opposite pair within the tolerance — showing the first and last \
+                     projections instead ({})",
+                    pair.label()
+                ),
+            );
+        }
 
         let key = (
             self.pair_idx,
