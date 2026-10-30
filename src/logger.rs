@@ -16,9 +16,9 @@ pub fn user_id() -> String {
     std::env::var("USER").unwrap_or_else(|_| "user".to_owned())
 }
 
-/// `/SNS/VENUS/shared/log/rust_tilt_center_of_rotation_<user>.log`
+/// `/SNS/VENUS/shared/log/tilt_center_of_rotation_<user>.log`
 pub fn log_path() -> PathBuf {
-    PathBuf::from(LOG_DIR).join(format!("rust_tilt_center_of_rotation_{}.log", user_id()))
+    PathBuf::from(LOG_DIR).join(format!("tilt_center_of_rotation_{}.log", user_id()))
 }
 
 pub fn init() {
